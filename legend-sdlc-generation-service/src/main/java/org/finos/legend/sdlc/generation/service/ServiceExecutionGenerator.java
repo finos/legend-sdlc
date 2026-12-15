@@ -42,8 +42,11 @@ import org.finos.legend.engine.plan.platform.java.JavaSourceHelper;
 import org.finos.legend.engine.protocol.pure.PureClientVersions;
 import org.finos.legend.engine.protocol.pure.m3.valuespecification.constant.PackageableType;
 import org.finos.legend.engine.protocol.pure.v1.PureProtocolObjectMapperFactory;
+import org.finos.legend.engine.protocol.pure.v1.model.executionPlan.CompositeExecutionPlan;
 import org.finos.legend.engine.protocol.pure.v1.model.executionPlan.ExecutionPlan;
+import org.finos.legend.engine.protocol.pure.v1.model.executionPlan.SingleExecutionPlan;
 import org.finos.legend.engine.protocol.pure.v1.model.packageableElement.service.PureExecution;
+import org.finos.legend.engine.protocol.pure.v1.model.packageableElement.service.PureMultiExecution;
 import org.finos.legend.engine.protocol.pure.v1.model.packageableElement.service.Service;
 import org.finos.legend.engine.protocol.functionJar.metamodel.FunctionJar;
 import org.finos.legend.engine.pure.code.core.PureCoreExtensionLoader;
@@ -72,6 +75,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ForkJoinPool;
 import javax.lang.model.SourceVersion;
@@ -183,7 +187,7 @@ public class ServiceExecutionGenerator
         for (int i = 0; i < this.services.size(); i++)
         {
             Service service = this.services.get(i);
-            writeExecutionPlan(service.getPath(), batch.perServicePlans.get(i));
+            writeExecutionPlans(service, batch.perServicePlans.get(i));
             writeJavaClass(mainClasses.get(i));
             names = ExecClassNamesAndEnumerations.merge(names, new ExecClassNamesAndEnumerations(mainClasses.get(i).getClassName(), perServiceEnums.get(i)));
         }
@@ -206,7 +210,40 @@ public class ServiceExecutionGenerator
 
     private void writeExecutionPlan(String servicePath, ExecutionPlan plan)
     {
-        Path filePath = getExecutionPlanResourcePath(servicePath);
+        writeExecutionPlan(servicePath, null, plan);
+    }
+
+    private void writeExecutionPlans(Service service, ExecutionPlan plan)
+    {
+        String servicePath = service.getPath();
+        PureMultiExecution defaultKeyExecution = ServiceExecutionClassGenerator.getDefaultKeyMultiExecution(service);
+        if (defaultKeyExecution == null)
+        {
+            writeExecutionPlan(servicePath, plan);
+            return;
+        }
+        if (!(plan instanceof CompositeExecutionPlan))
+        {
+            throw new IllegalStateException("Expected a composite execution plan for " + servicePath + ", got: " + plan.getClass().getName());
+        }
+        Map<String, SingleExecutionPlan> keyPlans = ((CompositeExecutionPlan) plan).executionPlans;
+        writeExecutionPlan(servicePath, null, getKeyPlan(keyPlans, defaultKeyExecution.defaultKey, servicePath));
+        ServiceExecutionClassGenerator.getKeyedPlans(defaultKeyExecution).forEach(keyedPlan -> writeExecutionPlan(servicePath, keyedPlan.getResourceSuffix(), getKeyPlan(keyPlans, keyedPlan.getKey(), servicePath)));
+    }
+
+    private static SingleExecutionPlan getKeyPlan(Map<String, SingleExecutionPlan> keyPlans, String key, String servicePath)
+    {
+        SingleExecutionPlan keyPlan = keyPlans.get(key);
+        if (keyPlan == null)
+        {
+            throw new IllegalStateException("No execution plan for key '" + key + "' of " + servicePath);
+        }
+        return keyPlan;
+    }
+
+    private void writeExecutionPlan(String servicePath, String resourceSuffix, ExecutionPlan plan)
+    {
+        Path filePath = getExecutionPlanResourcePath(servicePath, resourceSuffix);
         LOGGER.debug("Writing execution plan for {} to {}", servicePath, filePath);
         try
         {
@@ -328,9 +365,9 @@ public class ServiceExecutionGenerator
         }
     }
 
-    private Path getExecutionPlanResourcePath(String servicePath)
+    private Path getExecutionPlanResourcePath(String servicePath, String resourceSuffix)
     {
-        return this.resourceOutputDirectory.resolve(getExecutionPlanRelativePath(servicePath, this.resourceOutputDirectory.getFileSystem().getSeparator()));
+        return this.resourceOutputDirectory.resolve(getExecutionPlanRelativePath(servicePath, resourceSuffix, this.resourceOutputDirectory.getFileSystem().getSeparator()));
     }
 
     private Path getServiceRunnerProviderConfigurationFilePath()
@@ -342,17 +379,22 @@ public class ServiceExecutionGenerator
 
     private String getExecutionPlanResourceName(String servicePath)
     {
-        return getExecutionPlanRelativePath(servicePath, "/");
+        return getExecutionPlanRelativePath(servicePath, null, "/");
     }
 
-    private String getExecutionPlanRelativePath(String servicePath, String separator)
+    private String getExecutionPlanRelativePath(String servicePath, String resourceSuffix, String separator)
     {
         StringBuilder builder = new StringBuilder("plans").append(separator);
         if (this.packagePrefix != null)
         {
             appendReplacingDelimiter(builder, this.packagePrefix, ".", separator).append(separator);
         }
-        return appendReplacingDelimiter(builder, servicePath, EntityPaths.PACKAGE_SEPARATOR, separator).append(".json").toString();
+        appendReplacingDelimiter(builder, servicePath, EntityPaths.PACKAGE_SEPARATOR, separator);
+        if (resourceSuffix != null)
+        {
+            builder.append(resourceSuffix);
+        }
+        return builder.append(".json").toString();
     }
 
     private String getJavaSourceFileRelativePath(String javaClassName)

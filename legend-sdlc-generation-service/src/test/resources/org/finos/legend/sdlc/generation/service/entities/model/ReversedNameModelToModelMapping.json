@@ -1,0 +1,106 @@
+{
+  "classifierPath": "meta::pure::mapping::Mapping",
+  "content": {
+    "_type": "mapping",
+    "classMappings": [
+      {
+        "_type": "pureInstance",
+        "class": "model::TargetPerson",
+        "propertyMappings": [
+          {
+            "_type": "purePropertyMapping",
+            "explodeProperty": false,
+            "property": {
+              "class": "model::TargetPerson",
+              "property": "age"
+            },
+            "source": "model_TargetPerson",
+            "transform": {
+              "_type": "lambda",
+              "body": [
+                {
+                  "_type": "property",
+                  "parameters": [
+                    {
+                      "_type": "var",
+                      "name": "src"
+                    }
+                  ],
+                  "property": "age"
+                }
+              ],
+              "parameters": []
+            }
+          },
+          {
+            "_type": "purePropertyMapping",
+            "explodeProperty": false,
+            "property": {
+              "class": "model::TargetPerson",
+              "property": "fullName"
+            },
+            "source": "model_TargetPerson",
+            "transform": {
+              "_type": "lambda",
+              "body": [
+                {
+                  "_type": "func",
+                  "function": "plus",
+                  "parameters": [
+                    {
+                      "_type": "collection",
+                      "multiplicity": {
+                        "lowerBound": 3,
+                        "upperBound": 3
+                      },
+                      "values": [
+                        {
+                          "_type": "property",
+                          "parameters": [
+                            {
+                              "_type": "var",
+                              "name": "src"
+                            }
+                          ],
+                          "property": "lastName"
+                        },
+                        {
+                          "_type": "string",
+                          "multiplicity": {
+                            "lowerBound": 1,
+                            "upperBound": 1
+                          },
+                          "values": [
+                            ", "
+                          ]
+                        },
+                        {
+                          "_type": "property",
+                          "parameters": [
+                            {
+                              "_type": "var",
+                              "name": "src"
+                            }
+                          ],
+                          "property": "firstName"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "parameters": []
+            }
+          }
+        ],
+        "root": true,
+        "srcClass": "model::SourcePerson"
+      }
+    ],
+    "enumerationMappings": [],
+    "includedMappings": [],
+    "name": "ReversedNameModelToModelMapping",
+    "package": "model",
+    "tests": []
+  }
+}

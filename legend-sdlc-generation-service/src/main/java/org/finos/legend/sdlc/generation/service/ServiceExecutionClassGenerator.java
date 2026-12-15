@@ -20,8 +20,8 @@ import org.eclipse.collections.api.list.ImmutableList;
 import org.eclipse.collections.api.list.ListIterable;
 import org.eclipse.collections.api.list.MutableList;
 import org.eclipse.collections.api.set.MutableSet;
+import org.eclipse.collections.impl.utility.ListIterate;
 import org.finos.legend.engine.plan.platform.java.JavaSourceHelper;
-import org.finos.legend.engine.protocol.pure.m3.function.LambdaFunction;
 import org.finos.legend.engine.protocol.functionJar.metamodel.FunctionJar;
 import org.finos.legend.engine.protocol.pure.m3.multiplicity.Multiplicity;
 import org.finos.legend.engine.protocol.pure.m3.valuespecification.Variable;
@@ -48,6 +48,10 @@ class ServiceExecutionClassGenerator extends AbstractServiceExecutionClassGenera
     private static final String STREAM_PROVIDER_PARAMETER_NAME_PARAM = "streamProviderParameterName";
     private static final String IMPORTS_PARAM = "imports";
     private static final String EXEC_PARAMS_PARAM = "executionParameters";
+    private static final String DEFAULT_KEY_PARAM = "defaultKey";
+    private static final String EXEC_KEY_NAME_PARAM = "executionKeyName";
+    private static final String KEYED_PLANS_PARAM = "keyedPlans";
+    private static final String AVAILABLE_KEYS_PARAM = "availableKeys";
 
     private static final ImmutableList<String> PREFERRED_STREAM_PROVIDER_PARAMETER_NAMES = Lists.immutable.with("streamProvider", "inputStreamProvider");
 
@@ -67,10 +71,18 @@ class ServiceExecutionClassGenerator extends AbstractServiceExecutionClassGenera
         setPackageName(getJavaPackageName(service._package));
         setClassName(getJavaClassName(service.name));
         setParameter(SERVICE_PARAM, service);
-        MutableList<ExecutionParameter> executionParameters = getExecutionParameters(service);
-        setParameter(STREAM_PROVIDER_PARAMETER_NAME_PARAM, getStreamProviderParameterName(executionParameters));
-        setParameter(IMPORTS_PARAM, getImports(executionParameters));
-        setParameter(EXEC_PARAMS_PARAM, executionParameters);
+        PureExecution execution = getPureExecution(service);
+        PureMultiExecution multiExecution = getKeyedMultiExecution(execution);
+        MutableSet<String> javaParameterNames = Sets.mutable.empty();
+        if ((multiExecution != null) && (multiExecution.defaultKey == null))
+        {
+            ExecutionParameter executionKey = newExecutionKeyParameter(multiExecution, Multiplicity.PURE_ONE, javaParameterNames);
+            setExecutionParameters(Lists.mutable.with(executionKey).withAll(getParameters(execution.func.parameters, javaParameterNames)), null, javaParameterNames);
+        }
+        else
+        {
+            setExecutionParameters(getParameters(execution.func.parameters, javaParameterNames), multiExecution, javaParameterNames);
+        }
         return this;
     }
 
@@ -79,11 +91,32 @@ class ServiceExecutionClassGenerator extends AbstractServiceExecutionClassGenera
         setPackageName(getJavaPackageName(functionJar._package));
         setClassName(getJavaClassName(functionJar.name));
         setParameter(SERVICE_PARAM, functionJar);
-        MutableList<ExecutionParameter> executionParameters = getExecutionParameters(functionJar, pureModelContextData);
-        setParameter(STREAM_PROVIDER_PARAMETER_NAME_PARAM, getStreamProviderParameterName(executionParameters));
-        setParameter(IMPORTS_PARAM, getImports(executionParameters));
-        setParameter(EXEC_PARAMS_PARAM, executionParameters);
+        MutableSet<String> javaParameterNames = Sets.mutable.empty();
+        setExecutionParameters(getParameters(ServiceExecutionGenerator.getFunctionJarParameters(functionJar, pureModelContextData), javaParameterNames), null, javaParameterNames);
         return this;
+    }
+
+    private void setExecutionParameters(MutableList<ExecutionParameter> executionParameters, PureMultiExecution defaultKeyExecution, MutableSet<String> javaParameterNames)
+    {
+        String streamProviderParameterName = getStreamProviderParameterName(executionParameters);
+        setParameter(STREAM_PROVIDER_PARAMETER_NAME_PARAM, streamProviderParameterName);
+        setParameter(EXEC_PARAMS_PARAM, executionParameters);
+        setParameter(IMPORTS_PARAM, getImports(executionParameters));
+        if (defaultKeyExecution == null)
+        {
+            setParameter(DEFAULT_KEY_PARAM, null);
+            setParameter(EXEC_KEY_NAME_PARAM, null);
+            setParameter(KEYED_PLANS_PARAM, null);
+            setParameter(AVAILABLE_KEYS_PARAM, null);
+        }
+        else
+        {
+            javaParameterNames.add(streamProviderParameterName);
+            setParameter(DEFAULT_KEY_PARAM, defaultKeyExecution.defaultKey);
+            setParameter(EXEC_KEY_NAME_PARAM, newExecutionKeyParameter(defaultKeyExecution, Multiplicity.ZERO_ONE, javaParameterNames).getJavaParamName());
+            setParameter(KEYED_PLANS_PARAM, getKeyedPlans(defaultKeyExecution));
+            setParameter(AVAILABLE_KEYS_PARAM, ListIterate.collect(defaultKeyExecution.executionParameters, p -> p.key).sortThis().makeString(", "));
+        }
     }
 
     private MutableList<String> getImports(MutableList<ExecutionParameter> executionParameters)
@@ -95,58 +128,73 @@ class ServiceExecutionClassGenerator extends AbstractServiceExecutionClassGenera
         return imports.collect(Class::getName, Lists.mutable.ofInitialCapacity(imports.size())).sortThis();
     }
 
-    private MutableList<ExecutionParameter> getParameters(List<Variable> functionParameters, MutableList<ExecutionParameter> parameters, MutableSet<String> javaParameterNames)
-    {
-        for (Variable legendParameter : functionParameters)
-        {
-            String javaParameterName = JavaSourceHelper.toValidJavaIdentifier(legendParameter.name);
-            if (!javaParameterNames.add(javaParameterName))
-            {
-                String initialJavaParameterName = javaParameterName;
-                int i = 2;
-                javaParameterName = initialJavaParameterName + "$" + i;
-                while (!javaParameterNames.add(javaParameterName))
-                {
-                    i++;
-                    javaParameterName = initialJavaParameterName + "$" + i;
-                }
-            }
-            parameters.add(newExecutionParameter(legendParameter, javaParameterName));
-        }
-        return parameters;
-    }
-
-
-    private MutableList<ExecutionParameter> getExecutionParameters(FunctionJar functionJar, PureModelContextData pureModelContextData)
-    {
-        List<Variable> functionJarParameters = ServiceExecutionGenerator.getFunctionJarParameters(functionJar, pureModelContextData);
-        MutableList<ExecutionParameter> parameters = Lists.mutable.ofInitialCapacity(functionJarParameters.size() + 1);
-        MutableSet<String> javaParameterNames = Sets.mutable.ofInitialCapacity(functionJarParameters.size() + 1);
-        return getParameters(functionJarParameters, parameters, javaParameterNames);
-    }
-
-    private MutableList<ExecutionParameter> getExecutionParameters(Service service)
+    private static PureExecution getPureExecution(Service service)
     {
         Execution execution = service.execution;
         if (!(execution instanceof PureExecution))
         {
             throw new IllegalArgumentException("Only services with Pure executions are supported: " + service.getPath());
         }
-        LambdaFunction lambda = ((PureExecution) execution).func;
-        MutableList<ExecutionParameter> parameters = Lists.mutable.ofInitialCapacity(lambda.parameters.size() + 1);
-        MutableSet<String> javaParameterNames = Sets.mutable.ofInitialCapacity(lambda.parameters.size() + 1);
+        return (PureExecution) execution;
+    }
+
+    static PureMultiExecution getDefaultKeyMultiExecution(Service service)
+    {
+        PureMultiExecution multiExecution = getKeyedMultiExecution(getPureExecution(service));
+        return ((multiExecution != null) && (multiExecution.defaultKey != null)) ? multiExecution : null;
+    }
+
+    static MutableList<KeyedPlan> getKeyedPlans(PureMultiExecution defaultKeyExecution)
+    {
+        MutableList<KeyedPlan> keyedPlans = Lists.mutable.empty();
+        ListIterate.forEachWithIndex(defaultKeyExecution.executionParameters, (parameter, i) ->
+        {
+            if (!defaultKeyExecution.defaultKey.equals(parameter.key))
+            {
+                keyedPlans.add(new KeyedPlan(parameter.key, ".key" + i));
+            }
+        });
+        return keyedPlans;
+    }
+
+    private static PureMultiExecution getKeyedMultiExecution(PureExecution execution)
+    {
         if (execution instanceof PureMultiExecution)
         {
             PureMultiExecution multiExec = (PureMultiExecution) execution;
-            if (multiExec.executionParameters != null && !multiExec.executionParameters.isEmpty())
+            if ((multiExec.executionParameters != null) && !multiExec.executionParameters.isEmpty())
             {
-                String executionKey = multiExec.executionKey;
-                String javaParameterName = JavaSourceHelper.toValidJavaIdentifier(executionKey);
-                javaParameterNames.add(javaParameterName);
-                parameters.add(newExecutionParameter(new Variable(executionKey, "String", new Multiplicity(1, 1)), javaParameterName));
+                return multiExec;
             }
         }
-        return getParameters(lambda.parameters, parameters, javaParameterNames);
+        return null;
+    }
+
+    private MutableList<ExecutionParameter> getParameters(List<Variable> legendParameters, MutableSet<String> javaParameterNames)
+    {
+        return ListIterate.collect(legendParameters, p -> newExecutionParameter(p, javaParameterNames));
+    }
+
+    private ExecutionParameter newExecutionKeyParameter(PureMultiExecution multiExecution, Multiplicity multiplicity, MutableSet<String> javaParameterNames)
+    {
+        return newExecutionParameter(new Variable(multiExecution.executionKey, "String", multiplicity), javaParameterNames);
+    }
+
+    private ExecutionParameter newExecutionParameter(Variable legendParameter, MutableSet<String> javaParameterNames)
+    {
+        String javaParameterName = JavaSourceHelper.toValidJavaIdentifier(legendParameter.name);
+        if (!javaParameterNames.add(javaParameterName))
+        {
+            String initialJavaParameterName = javaParameterName;
+            int i = 2;
+            javaParameterName = initialJavaParameterName + "$" + i;
+            while (!javaParameterNames.add(javaParameterName))
+            {
+                i++;
+                javaParameterName = initialJavaParameterName + "$" + i;
+            }
+        }
+        return newExecutionParameter(legendParameter, javaParameterName);
     }
 
     private ExecutionParameter newExecutionParameter(Variable variable, String javaParamName)
@@ -242,6 +290,28 @@ class ServiceExecutionClassGenerator extends AbstractServiceExecutionClassGenera
     static ServiceExecutionClassGenerator newGenerator(String packagePrefix)
     {
         return new ServiceExecutionClassGenerator(packagePrefix);
+    }
+
+    public static class KeyedPlan
+    {
+        private final String key;
+        private final String resourceSuffix;
+
+        private KeyedPlan(String key, String resourceSuffix)
+        {
+            this.key = key;
+            this.resourceSuffix = resourceSuffix;
+        }
+
+        public String getKey()
+        {
+            return this.key;
+        }
+
+        public String getResourceSuffix()
+        {
+            return this.resourceSuffix;
+        }
     }
 
     public static class ExecutionParameter
