@@ -25,11 +25,17 @@ import org.finos.legend.engine.language.pure.compiler.toPureGraph.PureModel;
 import org.finos.legend.engine.language.pure.dsl.service.execution.AbstractServicePlanExecutor;
 import org.finos.legend.engine.language.pure.dsl.service.execution.ServiceRunner;
 import org.finos.legend.engine.language.pure.dsl.service.execution.ServiceRunnerInput;
+import org.finos.legend.engine.plan.execution.result.Result;
 import org.finos.legend.engine.plan.platform.java.JavaSourceHelper;
+import org.finos.legend.engine.protocol.functionJar.metamodel.FunctionJar;
 import org.finos.legend.engine.protocol.pure.m3.PackageableElement;
+import org.finos.legend.engine.protocol.pure.m3.function.LambdaFunction;
+import org.finos.legend.engine.protocol.pure.m3.multiplicity.Multiplicity;
+import org.finos.legend.engine.protocol.pure.m3.valuespecification.Variable;
 import org.finos.legend.engine.protocol.pure.m3.valuespecification.constant.PackageableType;
 import org.finos.legend.engine.protocol.pure.v1.model.context.PureModelContextData;
 import org.finos.legend.engine.protocol.pure.v1.model.packageableElement.service.PureExecution;
+import org.finos.legend.engine.protocol.pure.v1.model.packageableElement.service.PureMultiExecution;
 import org.finos.legend.engine.protocol.pure.v1.model.packageableElement.service.Service;
 import org.finos.legend.engine.shared.core.url.StreamProvider;
 import org.finos.legend.pure.m3.coreinstance.meta.pure.metamodel.type.Enum;
@@ -155,6 +161,106 @@ public class TestServiceExecutionClassGenerator
     }
 
     @Test
+    public void testMultiServiceWithDefaultKey() throws Exception
+    {
+        Class<?> cls = loadAndCompileService("org.finos", "service::ModelToModelServiceWithParamDefaultKey");
+        assertExecuteMethodsExist(cls, String.class);
+        assertMethodsExist(cls, "executeWithKey", String.class, String.class);
+        assertKeyedServiceRunnerInputMethodsExist(cls);
+        Assert.assertThrows(NoSuchMethodException.class, () -> cls.getMethod("execute", String.class, String.class));
+    }
+
+    @Test
+    public void testMultiServiceWithoutParametersGainingADefaultKeyDropsTheKeyVariableSoNameBasedCallersLoseTheKeyAsAccepted() throws Exception
+    {
+        Service service = SERVICES.get("service::ModelToModelServiceMulti");
+        PureMultiExecution multi = (PureMultiExecution) service.execution;
+        PureMultiExecution multiWithDefault = new PureMultiExecution();
+        multiWithDefault.func = multi.func;
+        multiWithDefault.executionKey = multi.executionKey;
+        multiWithDefault.executionParameters = multi.executionParameters;
+        multiWithDefault.defaultKey = "QA";
+        Service serviceWithDefault = new Service();
+        serviceWithDefault._package = service._package;
+        serviceWithDefault.name = service.name;
+        serviceWithDefault.pattern = "/myService";
+        serviceWithDefault.execution = multiWithDefault;
+
+        GeneratedJavaCode generated = ServiceExecutionClassGenerator.newGenerator("org.finos")
+                .withService(serviceWithDefault)
+                .withPlanResourceName("org/finos/legend/sdlc/generation/service/entities/service/ModelToModelServiceMulti.json")
+                .generate();
+        Assert.assertTrue(generated.getText(), generated.getText().contains("    public final List<ServiceVariable> getServiceVariables()\n    {\n        return Lists.mutable.empty();\n    }"));
+        Assert.assertTrue(generated.getText(), generated.getText().contains("            case \"PROD\":\n                return \"org/finos/legend/sdlc/generation/service/entities/service/ModelToModelServiceMulti.key1.json\";\n            default:\n"));
+        Assert.assertTrue(generated.getText(), generated.getText().contains("Available keys are : PROD, QA."));
+        Class<?> cls = compileGeneratedJavaClass(generated, null);
+        assertExecuteMethodsExist(cls);
+        assertMethodsExist(cls, "executeWithKey", String.class);
+        assertKeyedServiceRunnerInputMethodsExist(cls);
+        Assert.assertThrows(NoSuchMethodException.class, () -> cls.getMethod("execute", String.class));
+    }
+
+    @Test
+    public void testReusedGeneratorDoesNotCarryTheDefaultKeyOver()
+    {
+        Service defaultKeyService = SERVICES.get("service::ModelToModelServiceWithParamDefaultKey");
+        Service singleService = SERVICES.get("service::ModelToModelServiceWithParam");
+        FunctionJar functionJar = PURE_MODEL_CONTEXT_DATA.getElementsOfType(FunctionJar.class).stream().filter(f -> "functionJar::RelationalFunctionJar".equals(f.getPath())).findFirst().orElseThrow(IllegalStateException::new);
+
+        ServiceExecutionClassGenerator reused = ServiceExecutionClassGenerator.newGenerator("org.finos").withPlanResourceName("plan.json");
+        reused.withService(defaultKeyService).generate();
+        Assert.assertEquals(
+                ServiceExecutionClassGenerator.newGenerator("org.finos").withPlanResourceName("plan.json").withService(singleService).generate().getText(),
+                reused.withService(singleService).generate().getText());
+        reused.withService(defaultKeyService).generate();
+        Assert.assertEquals(
+                ServiceExecutionClassGenerator.newGenerator("org.finos").withPlanResourceName("plan.json").withFunctionJar(functionJar, PURE_MODEL_CONTEXT_DATA).generate().getText(),
+                reused.withFunctionJar(functionJar, PURE_MODEL_CONTEXT_DATA).generate().getText());
+    }
+
+    @Test
+    public void testDefaultKeyServiceWithParametersNamedLikeItsOwnIdentifiersCompiles() throws Exception
+    {
+        Service service = newDefaultKeyService("Keyed",
+                new Variable("executionKey", "String", Multiplicity.PURE_ONE),
+                new Variable("streamProvider", "String", Multiplicity.PURE_ONE),
+                new Variable("key", "String", Multiplicity.PURE_ONE),
+                new Variable("keyedExecutor", "Integer", Multiplicity.PURE_ONE),
+                new Variable("keyedExecutors", "String", Multiplicity.PURE_ONE),
+                new Variable("planExecutor", "String", Multiplicity.PURE_ONE),
+                new Variable("serviceRunnerInput", "String", Multiplicity.PURE_ONE),
+                new Variable("outputStream", "String", Multiplicity.PURE_ONE),
+                new Variable("java", "String", Multiplicity.PURE_ONE),
+                new Variable("org", "String", Multiplicity.PURE_ONE));
+
+        GeneratedJavaCode generated = ServiceExecutionClassGenerator.newGenerator("org.finos").withService(service).withPlanResourceName("plans/Keyed.json").generate();
+        Assert.assertTrue(generated.getText(), generated.getText().contains("public Result executeWithKey(java.lang.String executionKey$2, String executionKey, String streamProvider, String key, long keyedExecutor, String keyedExecutors, String planExecutor, String serviceRunnerInput, String outputStream, String java, String org, StreamProvider inputStreamProvider)"));
+        Class<?> cls = compileGeneratedJavaClass(generated, null);
+        Class<?>[] parameterTypes = {String.class, String.class, String.class, long.class, String.class, String.class, String.class, String.class, String.class, String.class};
+        assertExecuteMethodsExist(cls, parameterTypes);
+        assertMethodsExist(cls, "executeWithKey", Lists.mutable.<Class<?>>with(String.class).withAll(Arrays.asList(parameterTypes)).toArray(new Class<?>[0]));
+        assertKeyedServiceRunnerInputMethodsExist(cls);
+    }
+
+    @Test
+    public void testDefaultKeyServicesNamedLikeTheTypesTheyUseCompile() throws Exception
+    {
+        List<String> names = Arrays.asList("ConcurrentHashMap", "ConcurrentMap", "ExecutionPlan", "IllegalArgumentException", "Keyed", "KeyedPlan", "Map", "OutputStream", "PlanExecutor", "ServiceRunnerInput", "String", "SuppressWarnings");
+        MutableList<GeneratedJavaCode> generated = Lists.mutable.withAll(names).collect(name -> ServiceExecutionClassGenerator.newGenerator("org.finos")
+                .withService(newDefaultKeyService(name, new Variable("a", "Integer", Multiplicity.PURE_ONE), new Variable("b", "Integer", Multiplicity.ZERO_ONE)))
+                .withPlanResourceName("plans/" + name + ".json")
+                .generate());
+        ClassLoader classLoader = compileGeneratedJavaClass(generated.getFirst(), generated.subList(1, generated.size())).getClassLoader();
+        for (String name : names)
+        {
+            Class<?> cls = classLoader.loadClass("org.finos.service." + name);
+            assertExecuteMethodsExist(cls, long.class, Long.class);
+            assertMethodsExist(cls, "executeWithKey", String.class, long.class, Long.class);
+            assertKeyedServiceRunnerInputMethodsExist(cls);
+        }
+    }
+
+    @Test
     public void testSimpleRelational() throws Exception
     {
         Class<?> cls = loadAndCompileService("org.finos", "service::RelationalService");
@@ -181,6 +287,24 @@ public class TestServiceExecutionClassGenerator
     {
         Class<?> cls = loadAndCompileService("org.finos", "service::ModelToModelServiceWithMultipleParams");
         assertExecuteMethodsExist(cls, String.class, long.class, double.class, BigDecimal.class, boolean.class, LocalDate.class, ZonedDateTime.class, Temporal.class, Long.class, List.class);
+    }
+
+    private static Service newDefaultKeyService(String name, Variable... parameters)
+    {
+        PureMultiExecution model = (PureMultiExecution) SERVICES.get("service::ModelToModelServiceWithParamDefaultKey").execution;
+        PureMultiExecution execution = new PureMultiExecution();
+        execution.func = new LambdaFunction();
+        execution.func.body = model.func.body;
+        execution.func.parameters = Arrays.asList(parameters);
+        execution.executionKey = model.executionKey;
+        execution.defaultKey = model.defaultKey;
+        execution.executionParameters = model.executionParameters;
+        Service service = new Service();
+        service._package = "service";
+        service.name = name;
+        service.pattern = "/" + name;
+        service.execution = execution;
+        return service;
     }
 
     private Class<?> loadAndCompileService(String packagePrefix, String servicePath) throws Exception
@@ -264,7 +388,7 @@ public class TestServiceExecutionClassGenerator
         {
             generatedEnumClasses.forEach(e -> javaClasses.add(new GeneratedJavaFileObject(e)));
         }
-        JavaCompiler.CompilationTask task = compiler.getTask(null, fileManager, diagnosticCollector, Arrays.asList("-classpath", CLASSPATH), null, javaClasses);
+        JavaCompiler.CompilationTask task = compiler.getTask(null, fileManager, diagnosticCollector, Arrays.asList("--release", "8", "-classpath", CLASSPATH), null, javaClasses);
         if (!task.call())
         {
             Assert.fail(diagnosticCollector.getDiagnostics().toString());
@@ -274,18 +398,31 @@ public class TestServiceExecutionClassGenerator
 
     static void assertExecuteMethodsExist(Class<?> cls, Class<?>... parameterTypes)
     {
+        assertMethodsExist(cls, "execute", parameterTypes);
+    }
+
+    static void assertMethodsExist(Class<?> cls, String methodName, Class<?>... parameterTypes)
+    {
         try
         {
-            cls.getMethod("execute", parameterTypes);
+            cls.getMethod(methodName, parameterTypes);
 
             Class<?>[] parameterTypes2 = Arrays.copyOf(parameterTypes, parameterTypes.length + 1);
             parameterTypes2[parameterTypes.length] = StreamProvider.class;
-            cls.getMethod("execute", parameterTypes2);
+            cls.getMethod(methodName, parameterTypes2);
         }
         catch (NoSuchMethodException e)
         {
             Assert.fail(e.getMessage());
         }
+    }
+
+    static void assertKeyedServiceRunnerInputMethodsExist(Class<?> cls) throws NoSuchMethodException
+    {
+        Assert.assertEquals(String.class, cls.getMethod("runWithKey", String.class, ServiceRunnerInput.class).getReturnType());
+        Assert.assertEquals(void.class, cls.getMethod("runWithKey", String.class, ServiceRunnerInput.class, OutputStream.class).getReturnType());
+        Assert.assertEquals(void.class, cls.getMethod("runWithKey", String.class, ServiceRunnerInput.class, StreamProvider.class, OutputStream.class).getReturnType());
+        Assert.assertEquals(Result.class, cls.getMethod("executeWithKey", String.class, ServiceRunnerInput.class, StreamProvider.class).getReturnType());
     }
 
     static void assertRunMethodsExist(Class<?> cls)

@@ -1,0 +1,116 @@
+###Pure
+Class test::Person
+{
+  fullName: String[1];
+}
+
+Class test::Firm
+{
+  name: String[1];
+}
+
+Association test::Person_Firm
+{
+  employees: test::Person[*];
+  firm: test::Firm[0..1];
+}
+
+###Relational
+Database test::DB1
+(
+  Table personTable (
+    fullName VARCHAR(100) PRIMARY KEY,
+    firmName VARCHAR(100)
+  )
+)
+
+###Relational
+Database test::DB2
+(
+  Table firmTable (
+    name VARCHAR(100) PRIMARY KEY
+  )
+)
+
+###Mapping
+Mapping test::Map
+(
+  test::Person : Relational {
+    +firmName : String[0..1] : [test::DB1]personTable.firmName,
+    fullName: [test::DB1]personTable.fullName
+  }
+
+  test::Firm : Relational {
+    name: [test::DB2]firmTable.name
+  }
+
+  test::Person_Firm : XStore {
+    employees[test_Firm, test_Person]: $this.name == $that.firmName,
+    firm[test_Person, test_Firm]: $this.firmName == $that.name
+  }
+)
+
+###Runtime
+Runtime test::Runtime
+{
+  mappings:
+  [
+    test::Map
+  ];
+  connections:
+  [
+    test::DB1:
+    [
+      c1: #{
+        RelationalDatabaseConnection
+        {
+          type: H2;
+          specification: LocalH2
+          {
+            testDataSetupCSV: 'default\npersonTable\nfullName,firmName\nP1,F1\nP2,F2\nP3,\nP4,F1\n---';
+          };
+          auth: DefaultH2;
+        }
+      }#
+    ],
+    test::DB2:
+    [
+      c2: #{
+        RelationalDatabaseConnection
+        {
+          type: H2;
+          specification: LocalH2
+          {
+            testDataSetupCSV: 'default\nfirmTable\nname\nF1\nF2\n---';
+          };
+          auth: DefaultH2;
+        }
+      }#
+    ]
+  ];
+}
+
+###Service
+Service test::XStoreService
+{
+  pattern: '/xStore';
+  documentation: '';
+  execution: Single
+  {
+    query: |test::Person.all()->graphFetch(#{test::Person{fullName, firm{name}}}#, 1)->serialize(#{test::Person{fullName, firm{name}}}#);
+    mapping: test::Map;
+    runtime: test::Runtime;
+  }
+}
+
+Service test::CurrentUserService
+{
+  pattern: '/currentUser';
+  documentation: '';
+  execution: Single
+  {
+    query: {|let currentUser = meta::core::runtime::currentUserId(); test::Person.all()->filter(p|$p.fullName == $currentUser)->graphFetch(#{test::Person{fullName, firm{name}}}#, 1)->serialize(#{test::Person{fullName, firm{name}}}#);};
+    mapping: test::Map;
+    runtime: test::Runtime;
+  }
+}
